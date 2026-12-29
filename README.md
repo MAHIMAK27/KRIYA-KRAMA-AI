@@ -1,4 +1,5 @@
-# ⚡ Procrastination Killer
+# ⚡ KRIYA KRAMA AI
+Procrastination Killer
 
 A lightweight, modular Python **Streamlit** productivity app powered by **Sarvam AI** (`sarvam-105b` via Chat Completions V2). It turns overwhelming goals into small, realistic daily plans, executes safe task tools via native function calling, and helps you beat procrastination one small step at a time.
 
