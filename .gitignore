@@ -1,0 +1,13 @@
+# Secrets & environment
+.streamlit/secrets.toml
+.env
+
+# SQLite database
+*.db
+*.sqlite3
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+venv/
