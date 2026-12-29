@@ -1,6 +1,7 @@
 # Secrets & environment
 .streamlit/secrets.toml
 .env
+.guest_signing_secret
 
 # SQLite database
 *.db

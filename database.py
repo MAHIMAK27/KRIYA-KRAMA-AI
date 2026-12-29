@@ -62,10 +62,12 @@ def init_db(db_path: Path = DB_PATH) -> None:
             VALUES (1, 0, 0, 0, '')
             """
         )
-        # Ensure existing databases created before `deadline` column migrate cleanly.
+        # Ensure existing databases migrate cleanly without deleting or mixing records.
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
         if "deadline" not in columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN deadline TEXT DEFAULT ''")
+        if "guest_id" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN guest_id TEXT NOT NULL DEFAULT 'legacy'")
         conn.commit()
 
 
