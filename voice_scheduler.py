@@ -41,19 +41,65 @@ def get_wav_duration_seconds(audio_bytes: bytes) -> float | None:
     return None
 
 
+def detect_audio_format(audio_bytes: bytes, fallback_name: str = "recording.wav") -> tuple[str, str]:
+    """Detect actual audio extension and MIME type from magic bytes (never blindly rename to WAV)."""
+    header = audio_bytes[:16]
+    if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
+        return "recording.wav", "audio/wav"
+    if header.startswith(b"\x1a\x45\xdf\xa3"):
+        return "recording.webm", "audio/webm"
+    if header.startswith(b"OggS"):
+        return "recording.ogg", "audio/ogg"
+    if header.startswith(b"ID3") or header[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return "recording.mp3", "audio/mpeg"
+    if len(header) >= 8 and header[4:8] == b"ftyp":
+        return "recording.m4a", "audio/mp4"
+    if header.startswith(b"fLaC"):
+        return "recording.flac", "audio/flac"
+
+    lower = fallback_name.lower()
+    if lower.endswith(".webm"):
+        return "recording.webm", "audio/webm"
+    if lower.endswith(".ogg"):
+        return "recording.ogg", "audio/ogg"
+    if lower.endswith(".mp3"):
+        return "recording.mp3", "audio/mpeg"
+    if lower.endswith(".m4a") or lower.endswith(".mp4"):
+        return "recording.m4a", "audio/mp4"
+    return fallback_name or "recording.wav", "audio/wav"
+
+
+def _sanitize_error_detail(exc: Exception) -> tuple[Any, str]:
+    """Extract HTTP status code and sanitized error message from Sarvam SDK exceptions."""
+    status = getattr(exc, "status_code", None)
+    body = getattr(exc, "body", None)
+    detail = ""
+    if isinstance(body, dict):
+        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+        detail = str(err_obj.get("message") or err_obj.get("detail") or body)
+    elif body is not None:
+        detail = str(body)
+    else:
+        detail = str(exc)
+
+    # Never leak API keys in error messages.
+    detail = re.sub(r"(sk_[A-Za-z0-9_\-]{6,})", "[REDACTED]", detail)
+    detail = re.sub(r"(api[_-]?key[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+", r"\1[REDACTED]", detail, flags=re.IGNORECASE)
+    return status, detail.strip()[:300]
+
+
 def transcribe_audio(
     audio_bytes: bytes,
     filename: str = "recording.wav",
     language_code: str = "unknown",
 ) -> dict[str, Any]:
-    """Transcribe microphone audio via Sarvam STT (`saaras:v4`) with auto language detection.
+    """Transcribe microphone audio via Sarvam STT (`saaras:v4`) with `mode="transcribe"`.
 
-    Raises:
-        VoiceLimitError: If the recording exceeds 30 seconds (never silently truncates).
-        SarvamAPIError: If the Sarvam STT request fails or returns empty text.
+    Preserves the actual audio format and MIME type, checks length against the 30s REST limit,
+    and surfaces sanitized HTTP status / `e.body` diagnostics on API errors.
     """
     if not audio_bytes:
-        raise ValueError("Audio recording is empty.")
+        raise ValueError("Audio recording is empty. Please record again before transcribing.")
 
     duration = get_wav_duration_seconds(audio_bytes)
     if duration is not None and duration > MAX_REST_AUDIO_SECONDS:
@@ -63,20 +109,37 @@ def transcribe_audio(
             "(under 30 seconds) or split your plan into two recordings."
         )
 
+    detected_name, mime_type = detect_audio_format(audio_bytes, fallback_name=filename)
     client = _get_client()
     audio_file = io.BytesIO(audio_bytes)
-    audio_file.name = filename
+    audio_file.name = detected_name
 
     try:
         response: Any = client.speech_to_text.transcribe(
-            file=audio_file,
+            file=(detected_name, audio_file, mime_type),
             model=STT_MODEL,
+            mode="transcribe",
             language_code=language_code,
         )
     except Exception as exc:
+        status, detail = _sanitize_error_detail(exc)
+        low = detail.lower()
+        prefix = f"HTTP {status}" if status is not None else type(exc).__name__
+
+        if status in (401, 403) or "unauthorized" in low or "invalid api" in low or "expired" in low:
+            raise SarvamAPIError(
+                f"Sarvam STT authentication error ({prefix}): API key may be invalid or expired. {detail}"
+            ) from None
+        if status == 402 or "credit" in low or "quota" in low or "insufficient" in low:
+            raise SarvamAPIError(
+                f"Sarvam STT credit/quota error ({prefix}): Insufficient credits on your account. {detail}"
+            ) from None
+        if status in (400, 415) or "format" in low or "unsupported" in low or "invalid audio" in low:
+            raise SarvamAPIError(
+                f"Sarvam STT audio/request error ({prefix}, sent as {mime_type}): {detail}"
+            ) from None
         raise SarvamAPIError(
-            f"Sarvam Speech-to-Text failed ({type(exc).__name__}). "
-            "Check your API key, audio format, and network connection."
+            f"Sarvam Speech-to-Text failed ({prefix}): {detail or 'Please check your audio and try again.'}"
         ) from None
 
     transcript = str(getattr(response, "transcript", "") or "").strip()
@@ -88,6 +151,7 @@ def transcribe_audio(
         "transcript": transcript,
         "language_code": detected_lang,
         "duration_seconds": duration,
+        "mime_type": mime_type,
     }
 
 
